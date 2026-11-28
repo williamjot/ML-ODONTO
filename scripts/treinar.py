@@ -65,9 +65,9 @@ def amostras_hanoi(nomes, cache):
     return X, y
 
 
-def minerar(modelo, nomes, cache):
+def minerar(modelo, nomes, cache, n_hanoi=0):
     """Pixels de fundo onde o modelo erra, mais alguns de lesão e de fundo comum."""
-    chave = f"v{c.VERSAO_ATRIBUTOS}-{len(nomes)}"
+    chave = f"v{c.VERSAO_ATRIBUTOS}-{len(nomes)}-h{n_hanoi}-p{PROB_DIFICIL}"
     r = carregar_cache(cache, chave)
     if r is not None:
         return r
@@ -111,7 +111,7 @@ def main():
     Xh, yh = amostras_hanoi(h1, c.MODELOS / "amostras_hanoi.npz")
     print("B1: Hanói", flush=True)
     modelo_b1 = treinar(Xh, yh)
-    Xm, ym = minerar(modelo_b1, h2, c.MODELOS / "amostras_mineracao.npz")
+    Xm, ym = minerar(modelo_b1, h2, c.MODELOS / "amostras_mineracao.npz", n_hanoi=args.n_hanoi)
     Xh, yh = np.concatenate([Xh, Xm]), np.concatenate([yh, ym])
     print("B: Hanói + negativos difíceis", flush=True)
     modelo_b = treinar(Xh, yh)

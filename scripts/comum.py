@@ -27,6 +27,15 @@ def ler_cinza(caminho):
     return img
 
 
+def salvar_imagem(caminho, img):
+    # imencode + tofile lida com acentos no caminho (cv2.imwrite não, no Windows)
+    caminho = Path(caminho)
+    ok, buf = cv2.imencode(caminho.suffix, img)
+    if not ok:
+        raise ValueError(f"não consegui codificar {caminho}")
+    buf.tofile(str(caminho))
+
+
 def normalizar(img, largura=None):
     """Redimensiona para `largura` (padrão LARGURA) e equaliza o contraste (CLAHE) para aproximar aparelhos diferentes."""
     largura = largura or LARGURA

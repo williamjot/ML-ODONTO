@@ -57,6 +57,9 @@ class RecortesApices(Dataset):
         rng = np.random.default_rng(self.semente * 1_000_003 + i)
         img, pts = self.dados[rng.integers(len(self.dados))]
         ch, cw = self.tam
+        if img.shape[0] < ch or img.shape[1] < cw:
+            py, px = max(0, ch - img.shape[0]), max(0, cw - img.shape[1])
+            img = np.pad(img, ((0, py), (0, px)), mode="reflect")
         h, w = img.shape
         y0, x0 = rng.integers(0, h - ch + 1), rng.integers(0, w - cw + 1)
         a = img[y0:y0 + ch, x0:x0 + cw].astype(np.float32) / 255
@@ -122,7 +125,11 @@ def fase_localizador(args, disp, saida):
         with torch.autocast(device_type=disp, dtype=torch.float16, enabled=disp == "cuda"):
             logit = modelo(x)
         l = (F.binary_cross_entropy_with_logits(logit.float(), y, reduction="none") * (1 + 20 * y)).mean()
-        opt.zero_grad(set_to_none=True); escal.scale(l).backward(); escal.step(opt); escal.update(); agenda.step()
+        opt.zero_grad(set_to_none=True)
+        escala_antes = escal.get_scale()
+        escal.scale(l).backward(); escal.step(opt); escal.update()
+        if escal.get_scale() >= escala_antes:
+            agenda.step()
         acum += l.item()
         if it % 50 == 0:
             log(f"  [1] it {it}/{args.its1} perda {acum / 50:.4f} ({(time.time() - t) / 50:.2f}s/it)")
@@ -290,7 +297,11 @@ def fase_segmentador(args, disp, saida, partes, nomes):
         with torch.autocast(device_type=disp, dtype=torch.float16, enabled=disp == "cuda"):
             logit = modelo(x)
         l = perda(logit.float(), y, args.perda)
-        opt.zero_grad(set_to_none=True); escal.scale(l).backward(); escal.step(opt); escal.update(); agenda.step()
+        opt.zero_grad(set_to_none=True)
+        escala_antes = escal.get_scale()
+        escal.scale(l).backward(); escal.step(opt); escal.update()
+        if escal.get_scale() >= escala_antes:
+            agenda.step()
         acum += l.item()
         if it % 50 == 0:
             log(f"  [4] it {it}/{args.its2} perda {acum / 50:.3f} ({(time.time() - t) / 50:.2f}s/it)")

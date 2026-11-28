@@ -18,6 +18,7 @@ Saída: Resultados/validacao/probs_<CHAVE>.npz, Modelos/<base>_ft.pt/.json, Resu
 """
 import argparse
 import json
+import math
 import time
 from pathlib import Path
 
@@ -38,12 +39,25 @@ P_LESAO = 0.7  # fração dos recortes centrados numa lesão
 
 
 def rotulo(m, borda_px=BORDA):
+    """0 = fundo, 1 = núcleo da lesão, IGNORAR = faixa de borda.
+
+    Preserva o núcleo de lesões pequenas (onde a erosão completa zeraria a componente),
+    evitando que lesões pequenas sumam do sinal de treino.
+    """
     k = np.ones((2 * borda_px + 1,) * 2, np.uint8)
     mu = m.astype(np.uint8)
-    borda = (cv2.dilate(mu, k) > 0) & ~(cv2.erode(mu, k) > 0)
+    dil = cv2.dilate(mu, k) > 0
+    ero = cv2.erode(mu, k) > 0
+    nucleo = m & ero
+    n, comp = cv2.connectedComponents(mu)
+    for idx in range(1, n):
+        reg = comp == idx
+        if not (nucleo & reg).any():
+            # lesão menor que a erosão: mantém a componente inteira como positiva
+            nucleo |= reg
     rot = np.zeros(m.shape, np.uint8)
-    rot[borda] = IGNORAR
-    rot[m & ~borda] = 1
+    rot[dil & ~nucleo] = IGNORAR
+    rot[nucleo] = 1
     return rot
 
 
@@ -75,6 +89,8 @@ def ajustar(imgs, rots, args, semente):
         if isinstance(mod, torch.nn.BatchNorm2d):
             mod.eval()
     opt = torch.optim.AdamW([p for p in modelo.parameters() if p.requires_grad], lr=args.lr, weight_decay=1e-4)
+    agenda = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda it: 0.5 * (1 + math.cos(math.pi * min(it, args.iteracoes) / max(args.iteracoes, 1))))
     rng = np.random.default_rng(semente)
     t, acum = time.time(), 0.0
     for it in range(1, args.iteracoes + 1):
@@ -85,6 +101,7 @@ def ajustar(imgs, rots, args, semente):
         opt.zero_grad(set_to_none=True)
         l.backward()
         opt.step()
+        agenda.step()
         acum += l.item()
         if it % 25 == 0:
             print(f"    it {it}/{args.iteracoes} perda {acum / 25:.3f} ({(time.time() - t) / it:.1f}s/it)", flush=True)

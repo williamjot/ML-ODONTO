@@ -37,8 +37,8 @@ def preparar_um(nome, pasta, largura):
     rot = np.zeros(img.shape, np.uint8)
     rot[inc] = IGNORAR
     rot[m] = 1
-    cv2.imwrite(str(pasta / f"{nome}_rot.png"), rot)
-    cv2.imwrite(str(destino), img)
+    c.salvar_imagem(pasta / f"{nome}_rot.png", rot)
+    c.salvar_imagem(destino, img)
 
 
 def preparar(nomes, pasta, workers, largura):
@@ -61,8 +61,8 @@ class Recortes(Dataset):
     def __getitem__(self, i):
         rng = np.random.default_rng(self.semente * 1_000_003 + i)
         nm = self.nomes[rng.integers(len(self.nomes))]
-        img = cv2.imread(str(self.pasta / f"{nm}_img.png"), cv2.IMREAD_GRAYSCALE)
-        rot = cv2.imread(str(self.pasta / f"{nm}_rot.png"), cv2.IMREAD_GRAYSCALE)
+        img = c.ler_cinza(self.pasta / f"{nm}_img.png")
+        rot = c.ler_cinza(self.pasta / f"{nm}_rot.png")
         ch, cw = RECORTE
         if img.shape[0] < ch or img.shape[1] < cw:
             py, px = max(0, ch - img.shape[0]), max(0, cw - img.shape[1])
@@ -80,7 +80,14 @@ class Recortes(Dataset):
         rot = rot[y0:y0 + ch, x0:x0 + cw]
         if rng.random() < 0.5:
             img, rot = img[:, ::-1], rot[:, ::-1]
-        img = np.clip(img ** rng.uniform(0.7, 1.4) * rng.uniform(0.85, 1.15) + rng.uniform(-0.08, 0.08), 0, 1)
+        if rng.random() < 0.5:
+            ang = float(rng.uniform(-8.0, 8.0))
+            esc = float(rng.uniform(0.9, 1.1))
+            M = cv2.getRotationMatrix2D((cw / 2, ch / 2), ang, esc)
+            img = cv2.warpAffine(img, M, (cw, ch), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+            rot = cv2.warpAffine(rot, M, (cw, ch), flags=cv2.INTER_NEAREST,
+                                 borderMode=cv2.BORDER_CONSTANT, borderValue=IGNORAR)
+        img = np.clip(img ** rng.uniform(0.7, 1.4) * rng.uniform(0.85, 1.15) + rng.uniform(-0.08, 0.08), 0, 1).astype(np.float32)
         return torch.from_numpy(img.copy())[None], torch.from_numpy(rot.copy()).long()
 
 
@@ -92,7 +99,7 @@ def perda(logits, rot, tipo="dice"):
     logits = logits[:, 0]
     valido = (rot != IGNORAR).float()
     alvo = (rot == 1).float()
-    bce = (F.binary_cross_entropy_with_logits(logits, alvo, reduction="none") * valido).sum() / valido.sum()
+    bce = (F.binary_cross_entropy_with_logits(logits, alvo, reduction="none") * valido).sum() / valido.sum().clamp_min(1.0)
     p = torch.sigmoid(logits) * valido
     vp = (p * alvo).sum()
     if tipo == "tversky":
@@ -106,8 +113,8 @@ def validar(modelo, nomes, pasta):
     modelo.eval()
     inter = soma = 0
     for nm in nomes:
-        img = cv2.imread(str(pasta / f"{nm}_img.png"), cv2.IMREAD_GRAYSCALE)
-        rot = cv2.imread(str(pasta / f"{nm}_rot.png"), cv2.IMREAD_GRAYSCALE)
+        img = c.ler_cinza(pasta / f"{nm}_img.png")
+        rot = c.ler_cinza(pasta / f"{nm}_rot.png")
         pred = prever(modelo, img, espelhar=False) >= 0.5
         valido = rot != IGNORAR
         inter += (pred & (rot == 1)).sum()
@@ -154,10 +161,13 @@ def main():
     if args.continuar and ck_path.exists():
         ck = torch.load(ck_path, map_location=disp, weights_only=False)
         modelo.load_state_dict(ck["modelo"]); opt.load_state_dict(ck["opt"]); agenda.load_state_dict(ck["agenda"])
+        if "escalador" in ck:
+            escalador.load_state_dict(ck["escalador"])
         inicio, melhor = ck["iteracao"], ck["melhor"]
         print(f"Retomando da iteração {inicio} (melhor Dice de validação {melhor:.3f})", flush=True)
 
-    dados = DataLoader(Recortes(treino, pasta, (args.iteracoes - inicio) * args.lote, semente=inicio),
+    restantes = max(0, args.iteracoes - inicio)
+    dados = DataLoader(Recortes(treino, pasta, restantes * args.lote, semente=inicio),
                        batch_size=args.lote, num_workers=args.workers, pin_memory=disp == "cuda")
     modelo.train()
     t, acum = time.time(), 0.0
@@ -167,10 +177,12 @@ def main():
             logits = modelo(x)
         l = perda(logits.float(), y, args.perda)
         opt.zero_grad(set_to_none=True)
+        escala_antes = escalador.get_scale()
         escalador.scale(l).backward()
         escalador.step(opt)
         escalador.update()
-        agenda.step()
+        if escalador.get_scale() >= escala_antes:
+            agenda.step()
         acum += l.item()
         if it % 50 == 0:
             print(f"it {it}/{args.iteracoes} perda {acum / 50:.3f} ({(time.time() - t) / 50:.2f}s/it)", flush=True)
@@ -183,7 +195,7 @@ def main():
                 melhor = d
                 torch.save({"modelo": modelo.state_dict(), "meta": meta}, saida / "unet_lesoes.pt")
             torch.save({"modelo": modelo.state_dict(), "opt": opt.state_dict(), "agenda": agenda.state_dict(),
-                        "iteracao": it, "melhor": melhor}, ck_path)
+                        "escalador": escalador.state_dict(), "iteracao": it, "melhor": melhor}, ck_path)
             print(f"== validação it {it}: Dice {d:.3f} (melhor {melhor:.3f})", flush=True)
     print(f"Fim. Melhor modelo em {saida / 'unet_lesoes.pt'}")
 

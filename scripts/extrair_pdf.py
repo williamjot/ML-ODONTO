@@ -135,13 +135,18 @@ def main():
         paciente += 1
         img, contorno, mascara = r
         nome = f"{paciente:02d}.png"
-        cv2.imwrite(str(SAIDA / "imagens" / nome), img)
-        cv2.imwrite(str(SAIDA / "contornos" / nome), contorno)
-        cv2.imwrite(str(SAIDA / "mascaras" / nome), mascara)
+        for sub, im in (("imagens", img), ("contornos", contorno), ("mascaras", mascara)):
+            ok, buf = cv2.imencode(".png", im)
+            if not ok:
+                raise ValueError(f"não consegui codificar {sub}/{nome}")
+            buf.tofile(str(SAIDA / sub / nome))
         ov = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
         ov[mascara > 0] = (0.5 * ov[mascara > 0] + [0, 60, 127]).astype(np.uint8)
         ov[contorno > 0] = (0, 165, 255)
-        cv2.imwrite(str(SAIDA / "overlay" / nome.replace(".png", ".jpg")), ov)
+        ok, buf = cv2.imencode(".jpg", ov)
+        if not ok:
+            raise ValueError(f"não consegui codificar overlay/{nome}")
+        buf.tofile(str(SAIDA / "overlay" / nome.replace(".png", ".jpg")))
         n_les = cv2.connectedComponents(mascara)[0] - 1
         print(f"página {pag.number + 1} -> paciente {paciente:02d}: {img.shape[1]}x{img.shape[0]}, "
               f"{n_les} lesões, {100 * (mascara > 0).mean():.3f}% da imagem")

@@ -22,6 +22,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from scipy.stats import rankdata
 import torch
 import torch.nn.functional as F
 from joblib import Parallel, delayed
@@ -191,24 +192,25 @@ class Recortes(Dataset):
         rng = np.random.default_rng(self.semente * 1_000_003 + i)
         positivo = rng.random() < .5
         grupos = [(g, w) for g, w in self.GRUPOS if g.startswith("pos" if positivo else "neg") and self.idx[g]]
-        pesos = np.array([w for _, w in grupos]); pesos /= pesos.sum()
+        if not grupos:
+            grupos = [(g, w) for g, w in self.GRUPOS if self.idx[g]]
+        pesos = np.array([w for _, w in grupos], dtype=np.float64); pesos /= pesos.sum()
         g = grupos[rng.choice(len(grupos), p=pesos)][0]
         k, j = self.idx[g][rng.integers(len(self.idx[g]))]
         dy, dx = rng.integers(0, 2 * dn.MARGEM + 1, size=2)
         a = self.img[k][j, dy:dy + dn.RECORTE, dx:dx + dn.RECORTE].astype(np.float32) / 255
         if rng.random() < .5:
             a = a[:, ::-1]
-        a = np.clip(a ** rng.uniform(0.7, 1.4) * rng.uniform(0.85, 1.15) + rng.uniform(-0.08, 0.08), 0, 1)
+        a = np.clip(a ** rng.uniform(0.7, 1.4) * rng.uniform(0.85, 1.15) + rng.uniform(-0.08, 0.08), 0, 1).astype(np.float32)
         return torch.from_numpy(a.copy())[None], torch.tensor(float(g.startswith("pos")))
 
 
 def auc(y, p):
     y, p = np.asarray(y), np.asarray(p)
-    if y.min() == y.max():
+    if len(y) == 0 or y.min() == y.max():
         return float("nan")
-    ordem = np.argsort(p)
-    r = np.empty(len(p)); r[ordem] = np.arange(1, len(p) + 1)
-    n1 = y.sum(); n0 = len(y) - n1
+    r = rankdata(p, method="average")
+    n1 = int(y.sum()); n0 = len(y) - n1
     return float((r[y == 1].sum() - n1 * (n1 + 1) / 2) / (n1 * n0))
 
 
@@ -259,14 +261,19 @@ def fase_classificador(args, disp, saida, partes):
         with torch.autocast(device_type=disp, dtype=torch.float16, enabled=disp == "cuda"):
             logit = modelo(x)
         l = F.binary_cross_entropy_with_logits(logit.float(), y)
-        opt.zero_grad(set_to_none=True); escal.scale(l).backward(); escal.step(opt); escal.update(); agenda.step()
+        opt.zero_grad(set_to_none=True)
+        escala_antes = escal.get_scale()
+        escal.scale(l).backward(); escal.step(opt); escal.update()
+        if escal.get_scale() >= escala_antes:
+            agenda.step()
         acum += l.item()
         if it % 50 == 0:
             log(f"  [3] it {it}/{args.its} perda {acum / 50:.4f} ({(time.time() - t) / 50:.2f}s/it)")
             t, acum = time.time(), 0.0
         if it % args.validar_cada == 0 or it == args.its:
             a, a_d, a_p = avaliar(modelo, ds_val, disp)
-            nota = (a + a_d + a_p) / 3
+            validas = [v for v in (a, a_d, a_p) if not math.isnan(v)]
+            nota = float(np.mean(validas)) if validas else -1.0
             if nota > melhor:
                 melhor = nota
                 torch.save({"modelo": modelo.state_dict(),
